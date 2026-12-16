@@ -37,6 +37,7 @@ from .const import (
     DTLS_PORT,
     FAN_INDEX_TO_MODE,
     FAN_MODE_TO_INDEX,
+    INSTANTANEOUS_POWER_SCALE,
     LOGGER,
     OCF_DISCOVERY_PATH,
     SAMSUNG_PREFIX,
@@ -92,6 +93,7 @@ class ACStatus:
     filter_capacity_hours: int | None = None
     filter_status: str | None = None
     energy_wh: int | None = None
+    power_w: float | None = None
     supported_modes: list[HvacMode] = field(default_factory=list)
     supported_swing: list[SwingMode] = field(default_factory=list)
     supported_convenient: list[ConvenientMode] = field(default_factory=list)
@@ -189,6 +191,8 @@ class SamsungACClient:
         self._mid: int = 0
         self._lock = threading.Lock()
         self._unsupported_resources: set[Resource] = set()
+        # Resource reps from one device/0 collection read, used during get_status
+        self._snapshot: dict[str, dict] = {}
 
     @property
     def host(self) -> str:
@@ -228,6 +232,18 @@ class SamsungACClient:
 
         """
         status = ACStatus()
+        with self._lock:
+            self._snapshot = self._fetch_collection_locked()
+        try:
+            self._poll_all(status)
+        finally:
+            with self._lock:
+                self._snapshot = {}
+
+        return status
+
+    def _poll_all(self, status: ACStatus) -> None:
+        """Run every status poll helper against ``status``."""
         self._poll_power(status)
         self._poll_mode(status)
         self._poll_temperatures(status)
@@ -245,8 +261,6 @@ class SamsungACClient:
         self._poll_ai_sleep(status)
         self._poll_mute_once(status)
         self._poll_cloud_connected(status)
-
-        return status
 
     def get_device_info(self) -> DeviceInfo:
         """
@@ -936,7 +950,12 @@ class SamsungACClient:
         Uses a monotonic deadline instead of counting datagrams, so empty
         ACKs and stale replies do not consume retry attempts.
         """
-        expected_token = bytes([self._mid & 0xFF])
+        return self._parse_response(
+            self._receive_datagram(bytes([self._mid & 0xFF]))
+        )
+
+    def _receive_datagram(self, expected_token: bytes) -> bytes:
+        """Wait for the raw CoAP reply carrying ``expected_token``."""
         deadline = time.monotonic() + self._recv_timeout * self._max_retries
 
         while (remaining := deadline - time.monotonic()) > 0:
@@ -966,10 +985,65 @@ class SamsungACClient:
                 )
                 continue
 
-            return self._parse_response(data)
+            return data
 
         msg = f"No response within {self._recv_timeout * self._max_retries:.0f}s"
         raise SamsungACRequestError(msg)
+
+    def _fetch_collection_locked(self) -> dict[str, dict]:
+        """
+        Read every resource rep at once from the device/0 collection.
+
+        The reply is larger than one datagram, so it follows Block2
+        (RFC 7959) with the first request's token on every block. Returns
+        an empty dict when the unit has no collection or the read fails;
+        callers then fall back to one GET per resource.
+        """
+        if Resource.DEVICE in self._unsupported_resources:
+            return {}
+
+        body = b""
+        block2: tuple[int, int] | None = None
+        token: bytes | None = None
+        try:
+            self._ensure_connected()
+            self._drain_locked()
+            for _ in range(DISCOVERY_MAX_BLOCKS):
+                msg = self._build_message(
+                    COAP_GET, Resource.DEVICE.value, block2=block2, token=token
+                )
+                token = msg[4:5]
+                self._active_conn.send(msg)
+                data = self._receive_datagram(token)
+                code = f"{(data[1] >> 5) & 7}.{data[1] & 0x1F:02d}"
+                if code == "4.04":
+                    self._unsupported_resources.add(Resource.DEVICE)
+                    return {}
+                if not code.startswith("2."):
+                    LOGGER.debug("GET %s returned %s", Resource.DEVICE.value, code)
+                    return {}
+
+                options, payload_start = self._parse_options(data)
+                if payload_start is not None:
+                    body += data[payload_start:]
+                value = int.from_bytes(options.get(COAP_OPTION_BLOCK2, b""))
+                requested = block2[0] if block2 is not None else 0
+                if COAP_OPTION_BLOCK2 in options and value >> 4 != requested:
+                    return {}
+                if COAP_OPTION_BLOCK2 not in options or not value & 0x08:
+                    break
+                block2 = ((value >> 4) + 1, value & 0x07)
+            else:
+                return {}
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug("Collection read failed, polling per resource: %s", err)
+            self._disconnect_locked()
+            return {}
+
+        payload = None
+        with contextlib.suppress(cbor2.CBORDecodeError, ValueError):
+            payload = cbor2.loads(body)
+        return _collection_reps(payload)
 
     # --- Convenience wrappers (private) ---
     def _get(self, resource: Resource) -> dict | None:
@@ -977,6 +1051,10 @@ class SamsungACClient:
         with self._lock:
             if resource in self._unsupported_resources:
                 return None
+
+            cached = self._snapshot.get(resource.value)
+            if cached is not None:
+                return cached
 
             try:
                 code, data = self._request_locked(COAP_GET, resource.value)
@@ -1078,6 +1156,13 @@ class SamsungACClient:
                 item = items[0]
                 status.target_temperature = _to_float(_samsung_val(item, "desired"))
 
+                # Units without temperature/current/0 report the room
+                # temperature here instead.
+                if status.current_temperature is None:
+                    status.current_temperature = _to_float(
+                        _samsung_val(item, "current")
+                    )
+
                 if status.temperature_min is None:
                     status.temperature_min = _to_float(_samsung_val(item, "minimum"))
 
@@ -1157,6 +1242,11 @@ class SamsungACClient:
         data = self._get(Resource.ENERGY)
         if data:
             status.energy_wh = _to_int(_samsung_val(data, "cumulativePower"))
+            # instantaneousPower is only sent while the compressor runs.
+            raw_power = _to_float(_samsung_val(data, "instantaneousPower"))
+            status.power_w = (
+                raw_power * INSTANTANEOUS_POWER_SCALE if raw_power is not None else 0.0
+            )
 
     def _poll_air_purify(self, status: ACStatus) -> None:
         data = self._get(Resource.AIR_PURIFY)
@@ -1333,6 +1423,21 @@ def _parse_hvac_mode(data: dict) -> HvacMode | None:
 
 
 _MAX_PORT = 65535
+
+
+def _collection_reps(payload: Any) -> dict[str, dict]:
+    """Map each linked resource path in a device/0 reply to its rep."""
+    reps: dict[str, dict] = {}
+    if not isinstance(payload, list):
+        return reps
+    for link in payload:
+        if not isinstance(link, dict):
+            continue
+        href = link.get("href")
+        rep = link.get("rep")
+        if isinstance(href, str) and isinstance(rep, dict) and rep:
+            reps[href.strip("/")] = rep
+    return reps
 
 
 def _is_valid_port(value: Any) -> bool:

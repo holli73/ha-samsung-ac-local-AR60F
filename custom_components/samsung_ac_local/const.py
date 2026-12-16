@@ -22,6 +22,10 @@ OCF_DISCOVERY_PATH = "oic/res"
 # Some units send /oic/res block-wise; the cap stops a device that never sets M=0
 DISCOVERY_MAX_BLOCKS = 16
 
+# energy/consumption/vs/0 labels instantaneousPower as W, but the value is
+# reported in 10 W steps (checked against an external meter).
+INSTANTANEOUS_POWER_SCALE = 10
+
 # Samsung global cloud server UUID (has full ACL access on any paired device)
 SAMSUNG_CLOUD_UUID = "ab0b0ac4-aae9-4958-a04d-8ec36fe1b2f9"
 

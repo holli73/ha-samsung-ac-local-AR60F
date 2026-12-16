@@ -14,7 +14,7 @@ Local control of Samsung OCF air conditioners via DTLS/CoAP - no cloud, no Smart
 - Zero-config certificate - just enter the AC's IP address
 - Full climate entity (HVAC modes, temperature, fan, swing, presets)
 - WindFree, Sleep, Quiet, Smart, Speed, DryComfort preset modes
-- Sensors: outdoor temperature, energy consumption, filter usage, WiFi RSSI
+- Sensors: outdoor temperature, energy consumption, power, filter usage, WiFi RSSI
 - Switches: display light, beep, air purify, auto-clean
 - Binary sensors: cloud connection status, auto-clean activity, freeze wash activity
 - Buttons: start/stop auto-clean cycle, start/stop freeze wash
@@ -63,7 +63,7 @@ SmartThings cloud control continues to work in parallel.
 
 ## Supported models
 
-Tested on Samsung WindFree 2 (AR series) and ARTIK051-based Samsung OCF room air conditioners/heat pumps. Auto-discovers the DTLS port via plain CoAP `/oic/res` (default port 49154, fallback scan 49152–49165, or manual override).
+Tested on Samsung WindFree 2 (AR series), 2025 WindFree AR60F (TP1X Wi-Fi module) and ARTIK051-based Samsung OCF room air conditioners/heat pumps. Auto-discovers the DTLS port via plain CoAP `/oic/res` (default port 49154, fallback scan 49152–49165, or manual override).
 
 ## Credits
 

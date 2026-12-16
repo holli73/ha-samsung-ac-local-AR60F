@@ -17,6 +17,7 @@ from custom_components.samsung_ac_local.api import (
     SamsungACClient,
     SamsungACConnectionError,
     SamsungACRequestError,
+    _collection_reps,
     _extract_dtls_port,
     _parse_beep,
     _parse_enum,
@@ -30,6 +31,7 @@ from custom_components.samsung_ac_local.api import (
 from custom_components.samsung_ac_local.const import (
     COAP_FORMAT_CBOR,
     COAP_GET,
+    COAP_OPTION_BLOCK2,
     COAP_PAYLOAD_MARKER,
     COAP_POST,
     DISCOVERY_MAX_BLOCKS,
@@ -535,10 +537,13 @@ class TestStatusPolling:
     def _poll(self, get_responses: dict) -> ACStatus:
         """Create a client, mock _get with canned responses, call get_status."""
         client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
-        with patch.object(
-            client,
-            "_get",
-            side_effect=get_responses.get,
+        with (
+            patch.object(
+                client,
+                "_get",
+                side_effect=get_responses.get,
+            ),
+            patch.object(client, "_fetch_collection_locked", return_value={}),
         ):
             return client.get_status()
 
@@ -679,6 +684,73 @@ class TestStatusPolling:
             }
         )
         assert status.energy_wh == 15000
+
+    def test_power_scaled_from_instantaneous_power(self) -> None:
+        """instantaneousPower is reported in 10 W steps."""
+        status = self._poll(
+            {
+                Resource.ENERGY: {
+                    f"{SAMSUNG_PREFIX}cumulativePower": "15000",
+                    f"{SAMSUNG_PREFIX}instantaneousPower": "61",
+                    f"{SAMSUNG_PREFIX}instantaneousPowerUnit": "W",
+                },
+            }
+        )
+        assert status.power_w == 610.0
+
+    def test_power_zero_without_instantaneous_power(self) -> None:
+        """No instantaneousPower (compressor idle) means 0 W."""
+        status = self._poll(
+            {
+                Resource.ENERGY: {f"{SAMSUNG_PREFIX}cumulativePower": "15000"},
+            }
+        )
+        assert status.power_w == 0.0
+
+    def test_power_unknown_without_energy_resource(self) -> None:
+        """Power stays None when the energy resource cannot be read."""
+        status = self._poll({})
+        assert status.power_w is None
+
+    def test_current_temperature_from_temperatures_item(self) -> None:
+        """Units without temperature/current/0 report it in temperatures/vs/0."""
+        status = self._poll(
+            {
+                Resource.TEMPERATURE_CURRENT: None,
+                Resource.TEMPERATURES: {
+                    f"{SAMSUNG_PREFIX}items": [
+                        {
+                            f"{SAMSUNG_PREFIX}current": "24.0",
+                            f"{SAMSUNG_PREFIX}desired": "25.0",
+                        },
+                    ],
+                },
+            }
+        )
+        assert status.current_temperature == 24.0
+        assert status.target_temperature == 25.0
+
+    def test_status_uses_collection_snapshot(self) -> None:
+        """Resources in the device/0 collection are not fetched one by one."""
+        client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+        snapshot = {
+            Resource.POWER.value: {f"{SAMSUNG_PREFIX}power": "On"},
+            Resource.HUMIDITY.value: {f"{SAMSUNG_PREFIX}fivepercentHumidity": "45"},
+        }
+        with (
+            patch.object(client, "_fetch_collection_locked", return_value=snapshot),
+            patch.object(
+                client, "_request_locked", return_value=("4.04", None)
+            ) as request,
+        ):
+            status = client.get_status()
+        assert status.power == Power.ON
+        assert status.humidity == 45
+        requested = {call.args[1] for call in request.call_args_list}
+        assert Resource.POWER.value not in requested
+        assert Resource.HUMIDITY.value not in requested
+        assert Resource.ENERGY.value in requested
+        assert client._snapshot == {}
 
     def test_rssi_polling(self) -> None:
         """WiFi RSSI is populated from list."""
@@ -1144,6 +1216,92 @@ class TestGetWrapper:
         ):
             result = client._get(Resource.POWER)
         assert result is None
+
+
+class TestCollection:
+    """Tests for the device/0 collection read."""
+
+    def test_collection_reps_maps_href_to_rep(self) -> None:
+        payload = [
+            {"rt": ["oic.wk.col"]},
+            {"href": "/power/vs/0", "rep": {"x.com.samsung.da.power": "Off"}},
+            {"href": "/mds/absencestate/vs/0", "rep": {}},
+            {"href": 5, "rep": {"a": 1}},
+            "junk",
+        ]
+        assert _collection_reps(payload) == {
+            "power/vs/0": {"x.com.samsung.da.power": "Off"},
+        }
+
+    def test_collection_reps_rejects_non_list(self) -> None:
+        assert _collection_reps({"href": "/power/vs/0"}) == {}
+        assert _collection_reps(None) == {}
+
+    @staticmethod
+    def _reply(token: bytes, body: bytes, block: int | None, more: bool) -> bytes:
+        """Build a 2.05 reply, optionally with a Block2 option (SZX 6)."""
+        msg = bytes([0x61, 0x45, 0x00, 0x01]) + token
+        if block is not None:
+            value = (block << 4) | (0x08 if more else 0) | 6
+            raw = value.to_bytes(max(1, (value.bit_length() + 7) // 8))
+            # Option delta 23 uses the one-byte extension (13 + 10)
+            msg += bytes([(13 << 4) | len(raw), COAP_OPTION_BLOCK2 - 13]) + raw
+        return msg + bytes([COAP_PAYLOAD_MARKER]) + body
+
+    def test_fetch_collection_follows_block2(self) -> None:
+        client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+        body = cbor2.dumps(
+            [{"href": "/power/vs/0", "rep": {"x.com.samsung.da.power": "On"}}]
+        )
+        half = len(body) // 2
+        sent: list[bytes] = []
+        conn = MagicMock()
+        conn.send.side_effect = sent.append
+        client._conn = conn
+
+        def receive(token: bytes) -> bytes:
+            if len(sent) == 1:
+                return self._reply(token, body[:half], 0, more=True)
+            return self._reply(token, body[half:], 1, more=False)
+
+        with (
+            patch.object(client, "_drain_locked"),
+            patch.object(client, "_receive_datagram", side_effect=receive),
+        ):
+            reps = client._fetch_collection_locked()
+
+        assert reps == {"power/vs/0": {"x.com.samsung.da.power": "On"}}
+        assert len(sent) == 2
+        # Every block request reuses the first request's token
+        assert sent[0][4:5] == sent[1][4:5]
+
+    def test_fetch_collection_404_marks_unsupported(self) -> None:
+        client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+        client._conn = MagicMock()
+        not_found = bytes([0x61, 0x84, 0x00, 0x01, 0x00])
+        with (
+            patch.object(client, "_drain_locked"),
+            patch.object(client, "_receive_datagram", return_value=not_found),
+        ):
+            assert client._fetch_collection_locked() == {}
+            assert client._fetch_collection_locked() == {}
+        assert Resource.DEVICE in client._unsupported_resources
+        assert client._conn.send.call_count == 1
+
+    def test_fetch_collection_timeout_falls_back(self) -> None:
+        client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+        client._conn = MagicMock()
+        with (
+            patch.object(client, "_drain_locked"),
+            patch.object(
+                client,
+                "_receive_datagram",
+                side_effect=SamsungACRequestError("No response within 6s"),
+            ),
+            patch.object(client, "_disconnect_locked") as disconnect,
+        ):
+            assert client._fetch_collection_locked() == {}
+        disconnect.assert_called_once()
 
 
 class TestPortDiscovery:

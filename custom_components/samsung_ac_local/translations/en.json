@@ -36,6 +36,9 @@
       "energy": {
         "name": "Energy consumption"
       },
+      "power": {
+        "name": "Power"
+      },
       "filter_usage": {
         "name": "Filter usage"
       },
