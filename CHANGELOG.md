@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/holli73/ha-samsung-ac-local-AR60F/compare/v1.5.0...v1.5.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* show 0 W for the standby step while a unit is off ([5406226](https://github.com/holli73/ha-samsung-ac-local-AR60F/commit/5406226))
+
 ## [1.5.0](https://github.com/holli73/ha-samsung-ac-local-AR60F/compare/v1.4.0...v1.5.0) (2026-12-16)
 
 
