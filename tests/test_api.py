@@ -707,6 +707,36 @@ class TestStatusPolling:
         )
         assert status.power_w == 0.0
 
+    def test_power_zero_for_standby_step_when_off(self) -> None:
+        """One 10 W step while switched off is standby rounding, shown as 0 W."""
+        status = self._poll(
+            {
+                Resource.POWER: {f"{SAMSUNG_PREFIX}power": "Off"},
+                Resource.ENERGY: {f"{SAMSUNG_PREFIX}instantaneousPower": "1"},
+            }
+        )
+        assert status.power_w == 0.0
+
+    def test_power_kept_when_off_above_standby(self) -> None:
+        """The outdoor unit running on after switch-off is still reported."""
+        status = self._poll(
+            {
+                Resource.POWER: {f"{SAMSUNG_PREFIX}power": "Off"},
+                Resource.ENERGY: {f"{SAMSUNG_PREFIX}instantaneousPower": "4"},
+            }
+        )
+        assert status.power_w == 40.0
+
+    def test_power_kept_for_one_step_when_on(self) -> None:
+        """A running unit's 10 W is real draw, not standby."""
+        status = self._poll(
+            {
+                Resource.POWER: {f"{SAMSUNG_PREFIX}power": "On"},
+                Resource.ENERGY: {f"{SAMSUNG_PREFIX}instantaneousPower": "1"},
+            }
+        )
+        assert status.power_w == 10.0
+
     def test_power_unknown_without_energy_resource(self) -> None:
         """Power stays None when the energy resource cannot be read."""
         status = self._poll({})

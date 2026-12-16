@@ -26,6 +26,10 @@ DISCOVERY_MAX_BLOCKS = 16
 # reported in 10 W steps (checked against an external meter).
 INSTANTANEOUS_POWER_SCALE = 10
 
+# A switched-off unit draws about 3-4 W but reports one 10 W step (raw 1).
+# Raw values up to this limit read as 0 W while the unit is off.
+STANDBY_RAW_POWER_MAX = 1
+
 # Samsung global cloud server UUID (has full ACL access on any paired device)
 SAMSUNG_CLOUD_UUID = "ab0b0ac4-aae9-4958-a04d-8ec36fe1b2f9"
 

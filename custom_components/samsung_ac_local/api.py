@@ -38,6 +38,7 @@ from .const import (
     FAN_INDEX_TO_MODE,
     FAN_MODE_TO_INDEX,
     INSTANTANEOUS_POWER_SCALE,
+    STANDBY_RAW_POWER_MAX,
     LOGGER,
     OCF_DISCOVERY_PATH,
     SAMSUNG_PREFIX,
@@ -1244,9 +1245,13 @@ class SamsungACClient:
             status.energy_wh = _to_int(_samsung_val(data, "cumulativePower"))
             # instantaneousPower is only sent while the compressor runs.
             raw_power = _to_float(_samsung_val(data, "instantaneousPower"))
-            status.power_w = (
-                raw_power * INSTANTANEOUS_POWER_SCALE if raw_power is not None else 0.0
-            )
+            if raw_power is None:
+                status.power_w = 0.0
+            elif status.power == Power.OFF and raw_power <= STANDBY_RAW_POWER_MAX:
+                # Standby (a few W) is rounded up to one 10 W step; 0 is closer.
+                status.power_w = 0.0
+            else:
+                status.power_w = raw_power * INSTANTANEOUS_POWER_SCALE
 
     def _poll_air_purify(self, status: ACStatus) -> None:
         data = self._get(Resource.AIR_PURIFY)
