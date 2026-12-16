@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.0](https://github.com/holli73/ha-samsung-ac-local-AR60F/compare/v1.4.0...v1.5.0) (2026-12-16)
+
+
+### Features
+
+* support 2025 WindFree AR60F units: room temperature from `temperatures/vs/0`, power sensor from `instantaneousPower`, status polling via the `device/0` collection ([f2a47fc](https://github.com/holli73/ha-samsung-ac-local-AR60F/commit/f2a47fc))
+* rename to Samsung AC Local holli to tell the fork apart ([58bfb29](https://github.com/holli73/ha-samsung-ac-local-AR60F/commit/58bfb29))
+
 ## [1.4.0](https://github.com/thomas3650/ha-samsung-ac-local/compare/v1.3.1...v1.4.0) (2026-12-10)
 
 
