@@ -702,7 +702,12 @@ class SamsungACClient:
             try:
                 conn.do_handshake()
             except SSL.WantReadError:
-                select.select([sock], [], [], self._recv_timeout)
+                readable, _, _ = select.select([sock], [], [], self._recv_timeout)
+                if not readable:
+                    # Nothing arrived: let OpenSSL retransmit the last flight.
+                    # Some firmware drops the first ClientHello and only answers
+                    # the retransmission, so without this the handshake stalls.
+                    conn.DTLSv1_handle_timeout()
                 continue
             except TimeoutError:
                 continue
