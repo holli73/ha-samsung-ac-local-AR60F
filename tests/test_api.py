@@ -1023,6 +1023,46 @@ class TestConnectionManagement:
             ):
                 client.connect()
 
+    def test_connect_retransmits_when_no_reply(self) -> None:
+        """Retransmits the handshake flight when the AC stays silent."""
+        with (
+            patch(
+                "custom_components.samsung_ac_local.api.socket.socket",
+            ) as mock_socket_cls,
+            patch("custom_components.samsung_ac_local.api.crypto"),
+            patch(
+                "custom_components.samsung_ac_local.api.SSL",
+            ) as mock_ssl,
+            patch(
+                "custom_components.samsung_ac_local.api.select.select",
+            ) as mock_select,
+        ):
+            mock_sock = MagicMock()
+            mock_socket_cls.return_value = mock_sock
+
+            mock_ssl.Context.return_value = MagicMock()
+            mock_ssl.DTLS_CLIENT_METHOD = "dtls_method"
+            mock_ssl.VERIFY_NONE = 0
+            mock_ssl.WantReadError = type("WantReadError", (Exception,), {})
+            mock_ssl.Error = type("SSLError", (Exception,), {})
+
+            mock_conn = MagicMock()
+            mock_ssl.Connection.return_value = mock_conn
+            # First ClientHello is ignored, the retransmission gets an answer.
+            mock_conn.do_handshake.side_effect = [
+                mock_ssl.WantReadError(),
+                mock_ssl.WantReadError(),
+                None,
+            ]
+            mock_select.side_effect = [([], [], []), ([mock_sock], [], [])]
+
+            client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+            with patch.object(client, "_discover_dtls_port", return_value=None):
+                client.connect()
+
+            assert client.connected
+            mock_conn.DTLSv1_handle_timeout.assert_called_once()
+
     def test_disconnect_clears_state(self) -> None:
         """Disconnect clears _conn and _sock."""
         client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
