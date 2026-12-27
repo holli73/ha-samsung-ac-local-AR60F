@@ -440,12 +440,15 @@ class TestParseEnumList:
 class TestParseModeOptions:
     """Tests for _parse_mode_options option string extraction."""
 
-    def test_outdoor_temp_fahrenheit_to_celsius(self) -> None:
-        """Converts outdoor temperature from Fahrenheit to Celsius."""
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [("54", -1.0), ("55", 0.0), ("60", 5.0)],
+    )
+    def test_outdoor_temp_offset_removed(self, raw: str, expected: float) -> None:
+        """The raw outdoor temperature is Celsius plus 55."""
         status = ACStatus()
-        _parse_mode_options(status, ["OutdoorTemp_77"])
-        # (77 - 32) * 5/9 = 25.0
-        assert status.outdoor_temperature == 25.0
+        _parse_mode_options(status, [f"OutdoorTemp_{raw}"])
+        assert status.outdoor_temperature == expected
 
     def test_outdoor_connection(self) -> None:
         """Parses outdoor connection status."""
@@ -469,23 +472,16 @@ class TestParseModeOptions:
         _parse_mode_options(status, ["Sleep_60"])
         assert status.sleep_timer_minutes == 60
 
-    def test_ai_temp_divided_by_ten(self) -> None:
-        """AI temperature value is divided by 10."""
-        status = ACStatus()
-        _parse_mode_options(status, ["AiTemp_235"])
-        assert status.ai_temperature == 23.5
-
     def test_multiple_options_parsed(self) -> None:
         """Multiple options are all parsed from the same list."""
         status = ACStatus()
         _parse_mode_options(
             status,
-            ["OutdoorTemp_95", "DurationOn_45", "Sleep_0", "AiTemp_220"],
+            ["OutdoorTemp_95", "DurationOn_45", "Sleep_0"],
         )
-        assert status.outdoor_temperature == pytest.approx(35.0)
+        assert status.outdoor_temperature == 40.0
         assert status.duration_on_minutes == 45
         assert status.sleep_timer_minutes == 0
-        assert status.ai_temperature == 22.0
 
     def test_non_string_items_skipped(self) -> None:
         """Non-string items in options list are skipped."""
@@ -581,7 +577,7 @@ class TestStatusPolling:
         assert status.hvac_mode == HvacMode.COOL
         assert status.beep == BeepVolume.ON
         assert status.supported_modes == [HvacMode.AUTO, HvacMode.COOL, HvacMode.HEAT]
-        assert status.outdoor_temperature == pytest.approx(30.0)
+        assert status.outdoor_temperature == 31.0
         assert status.duration_on_minutes == 30
 
     def test_temperature_polling(self) -> None:

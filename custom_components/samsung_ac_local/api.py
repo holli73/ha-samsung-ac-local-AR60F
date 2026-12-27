@@ -39,6 +39,7 @@ from .const import (
     FAN_MODE_TO_INDEX,
     LOGGER,
     OCF_DISCOVERY_PATH,
+    OUTDOOR_TEMP_OFFSET,
     SAMSUNG_PREFIX,
     AirPurifyMode,
     AutoCleanAction,
@@ -101,7 +102,6 @@ class ACStatus:
     outdoor_connected: bool | None = None
     duration_on_minutes: int | None = None
     sleep_timer_minutes: int | None = None
-    ai_temperature: float | None = None
     operation_count: int | None = None
     temperature_min: float | None = None
     temperature_max: float | None = None
@@ -134,7 +134,6 @@ _RESOURCE_FIELDS: dict[Resource, tuple[str, ...]] = {
         "outdoor_connected",
         "duration_on_minutes",
         "sleep_timer_minutes",
-        "ai_temperature",
         "freeze_wash_active",
         "freeze_wash_progress",
     ),
@@ -1446,20 +1445,15 @@ def _parse_mode_options(status: ACStatus, options: list) -> None:
             continue
 
         if key == "OutdoorTemp":
-            # Samsung reports outdoor temp in Fahrenheit in the options array
             raw = _to_float(value)
             if raw is not None:
-                status.outdoor_temperature = round((raw - 32) * 5 / 9, 1)
+                status.outdoor_temperature = raw - OUTDOOR_TEMP_OFFSET
         elif key == "OutdoorConnection":
             status.outdoor_connected = value == "Connected"
         elif key == "DurationOn":
             status.duration_on_minutes = _to_int(value)
         elif key == "Sleep":
             status.sleep_timer_minutes = _to_int(value)
-        elif key == "AiTemp":
-            raw = _to_float(value)
-            if raw is not None:
-                status.ai_temperature = raw / 10.0
         elif key == "SmartCoolClean":
             status.freeze_wash_active = value == FreezeWashAction.START
         elif key == "ProgressSmartClean":
