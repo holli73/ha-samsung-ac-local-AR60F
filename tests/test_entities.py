@@ -3,6 +3,7 @@ Tests for Samsung AC Local entity
 platforms (climate, sensor, switch, binary_sensor).
 """
 
+import importlib
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
@@ -27,12 +28,18 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_ON,
+    STATE_UNAVAILABLE,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.samsung_ac_local.api import ACStatus
+from custom_components.samsung_ac_local import climate
+from custom_components.samsung_ac_local.api import (
+    ACStatus,
+    SamsungACRequestError,
+    _parse_mode_options,
+)
 from custom_components.samsung_ac_local.const import (
     DOMAIN,
     AirPurifyMode,
@@ -102,6 +109,43 @@ class TestClimateState:
         assert state is not None
         assert state.state == HVACMode.COOL
 
+    async def test_climate_unavailable_on_poll_failure(
+        self,
+        hass: HomeAssistant,
+        setup_integration: MockConfigEntry,
+        mock_client: MagicMock,
+    ) -> None:
+        """Climate entity stays available on 1 failure and becomes unavailable on 2."""
+        entity_id = _get_entity_id(hass, "climate", f"{DEVICE_ID}_climate")
+        coordinator = setup_integration.runtime_data.coordinator
+
+        mock_client.get_status.side_effect = SamsungACRequestError(
+            "No responses received"
+        )
+        # First transient failure is absorbed by the 1-poll grace period.
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == HVACMode.COOL
+
+        # Second consecutive failure marks the entity unavailable (not 'off').
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == STATE_UNAVAILABLE
+
+        mock_client.get_status.side_effect = None
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == HVACMode.COOL
+
     async def test_target_temperature(
         self,
         hass: HomeAssistant,
@@ -125,6 +169,20 @@ class TestClimateState:
         state = hass.states.get(entity_id)
         assert state is not None
         assert state.attributes["current_temperature"] == 24.0
+
+    async def test_no_deprecated_climate_attributes(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Home Assistant logs no deprecation warning for the climate entity."""
+        # Class-level warnings are logged once, when the class is created.
+        importlib.reload(climate)
+        await _setup(hass, mock_client)
+
+        assert hass.states.get(_get_entity_id(hass, "climate", f"{DEVICE_ID}_climate"))
+        assert "deprecated" not in caplog.text
 
     async def test_fan_mode(
         self,
@@ -403,17 +461,19 @@ class TestSensorsState:
         assert state is not None
         assert int(state.state) == 450
 
-    async def test_ai_temperature(
+    async def test_no_ai_temperature_sensor(
         self,
         hass: HomeAssistant,
-        setup_integration: MockConfigEntry,
+        mock_client: MagicMock,
+        mock_status: ACStatus,
     ) -> None:
-        """AI temperature sensor reports the computed value."""
-        _ = setup_integration
-        entity_id = _get_entity_id(hass, "sensor", f"{DEVICE_ID}_ai_temperature")
-        state = hass.states.get(entity_id)
-        assert state is not None
-        assert float(state.state) == 23.5
+        """A unit that reports AiTemp gets no AI temperature sensor."""
+        _parse_mode_options(mock_status, ["AiTemp_240"])
+        await _setup(hass, mock_client)
+        assert _get_entity_id(hass, "sensor", f"{DEVICE_ID}_outdoor_temperature")
+        unique_id = f"{DEVICE_ID}_ai_temperature"
+        registry = er.async_get(hass)
+        assert registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
 
     async def test_freeze_wash_progress(
         self,

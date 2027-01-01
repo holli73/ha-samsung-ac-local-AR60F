@@ -1,6 +1,6 @@
 # Stable device ID
 
-Serves **R6** in [`requirements.md`](../../requirements.md), added with this spec.
+Serves **R11** in [`requirements.md`](../../requirements.md), added with this spec.
 
 ## Problem
 

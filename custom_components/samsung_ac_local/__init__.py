@@ -49,12 +49,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungACConfigEntry) ->
     client = SamsungACClient(host, CERT_PEM, KEY_PEM, port=port)
     try:
         await hass.async_add_executor_job(client.connect)
+        device_info = await hass.async_add_executor_job(client.get_device_info)
     except SamsungACConnectionError as err:
         await hass.async_add_executor_job(client.disconnect)
         msg = f"Failed to connect to Samsung AC at {host}"
         raise ConfigEntryNotReady(msg) from err
 
-    device_info = await hass.async_add_executor_job(client.get_device_info)
     device_id = _resolve_device_id(hass, entry, device_info)
     if device_id is None:
         await hass.async_add_executor_job(client.disconnect)

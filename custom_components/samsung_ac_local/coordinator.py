@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 DEFAULT_POLL_INTERVAL = 30
+MAX_BACKOFF_INTERVAL = 300
+UNAVAILABLE_FAILURE_THRESHOLD = 2
 
 
 class SamsungACCoordinator(DataUpdateCoordinator[ACStatus]):
@@ -49,14 +51,17 @@ class SamsungACCoordinator(DataUpdateCoordinator[ACStatus]):
             poll_interval: Polling interval in seconds.
 
         """
+        base_interval = timedelta(seconds=poll_interval)
         super().__init__(
             hass,
             LOGGER,
             name=f"Samsung AC ({client.host})",
-            update_interval=timedelta(seconds=poll_interval),
+            update_interval=base_interval,
             always_update=False,
         )
         self.client = client
+        self._base_poll_interval = base_interval
+        self._consecutive_failures = 0
 
     @callback
     def async_update_optimistic(self, **kwargs: Any) -> None:
@@ -76,7 +81,31 @@ class SamsungACCoordinator(DataUpdateCoordinator[ACStatus]):
     async def _async_update_data(self) -> ACStatus:
         """Fetch AC status via the blocking DTLS client."""
         try:
-            return await self.hass.async_add_executor_job(self.client.get_status)
+            status = await self.hass.async_add_executor_job(
+                self.client.get_status, self.data
+            )
         except (SamsungACConnectionError, SamsungACRequestError) as err:
+            self._consecutive_failures += 1
+            if (
+                self.data is not None
+                and self._consecutive_failures < UNAVAILABLE_FAILURE_THRESHOLD
+            ):
+                LOGGER.debug(
+                    "Transient poll failure (%d/%d) for %s: %s; keeping previous state",
+                    self._consecutive_failures,
+                    UNAVAILABLE_FAILURE_THRESHOLD,
+                    self.client.host,
+                    err,
+                )
+                return self.data
+            current = self.update_interval or self._base_poll_interval
+            cap = max(self._base_poll_interval, timedelta(seconds=MAX_BACKOFF_INTERVAL))
+            self.update_interval = min(current * 2, cap)
             msg = f"Error communicating with AC: {err}"
             raise UpdateFailed(msg) from err
+
+        if self._consecutive_failures > 0:
+            self._consecutive_failures = 0
+            self.update_interval = self._base_poll_interval
+
+        return status

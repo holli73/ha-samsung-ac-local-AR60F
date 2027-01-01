@@ -23,9 +23,42 @@ Lasting technical decisions for this fork. Entries are not edited except to mark
 - **Why:** Units differ in which resources and options they serve. On a heat pump that answers `4.04` or omits fields, a third of the entities stayed `unknown` for good. Waiting for the first value, instead of deciding once at setup, keeps an entity whose first read timed out.
 - **Not done:** The integration does not delete registry entries left by earlier versions, so those entities keep appearing until the user deletes them once; after that they come back only if the unit reports a value.
 
-## D4: Decide the device ID once and store it
+## D4: Reconnect DTLS after consecutive timeouts and back off failed polls in the coordinator
+
+- **Date:** 2026-12-18
+- **Decision:** Tear down and re-establish the DTLS session after `2` consecutive CoAP request timeouts inside `SamsungACClient._request_locked()`, propagate `SamsungACConnectionError` out of `_get()` so polls fail fast, raise `SamsungACRequestError` from `get_status()` when zero CoAP responses arrive, and apply exponential poll backoff (capped at `300s`) in `SamsungACCoordinator` until a poll succeeds.
+- **Why:** DTLS runs over UDP, so a dropped session, unit reboot, or DTLS port shift produces silent request timeouts rather than `SSL.Error`/`OSError`. A threshold of `2` tolerates an isolated dropped datagram without paying a 4–5s handshake while still recovering within a single 30s poll cycle. Raising on total poll failure lets `DataUpdateCoordinator` mark all entities `unavailable` instead of leaving sensors `unknown` and the climate entity `off`, and keeping backoff in the coordinator avoids sleeping inside blocking executor threads.
+
+## D5: Retransmit CoAP CON requests, retain partial-poll values, and tolerate one failed poll
+
+- **Date:** 2026-12-20
+- **Decision:** Retransmit confirmable CoAP (`CON`) requests with the same Message ID and token (`_recv_timeout = 2.0s`, `_max_retries = 3`, preserving the 6s timeout ceiling and stopping retransmission once a matching empty ACK arrives); retain last known `ACStatus` fields only for resources that timed out during an otherwise successful partial poll in `SamsungACClient.get_status(previous=...)`; tolerate one consecutive failed poll (`UNAVAILABLE_FAILURE_THRESHOLD = 2`) in `SamsungACCoordinator` once initial data exists before raising `UpdateFailed` and backing off; and downgrade transient polling `GET` timeouts and automatic timeout-triggered reconnect notices from `WARNING` to `DEBUG`.
+- **Why:** Over lossy or higher-latency UDP links (Wi-Fi, VPN, or cellular), isolated dropped datagrams and brief (<60s) connectivity blips are normal. Retransmitting the same `CON` datagram per RFC 7252 lets single dropped packets recover in ~2s instead of stalling for 6s; resource-scoped fallback prevents single-endpoint timeouts from blinking sensors to `unknown` (and triggering `utility_meter` warnings) without freezing legitimately cleared fields; a one-poll grace period avoids `unavailable` flaps during brief drops while still surfacing sustained outages and initial setup failures; and `DEBUG` logging for self-healing poll events keeps Home Assistant logs quiet while preserving `WARNING`/`ERROR` on explicit `POST` command failures and sustained outages.
+
+## D6: Require Home Assistant 2026.11 and test on the newest release
+
+- **Date:** 2026-12-27
+- **Decision:** The climate entity uses only the `_attr_native_*` temperature attributes, so `hacs.json` requires Home Assistant `2026.11.0`, the first release that has them. `requirements.txt` pins the newest Home Assistant, and the tests run on it.
+- **Why:** Home Assistant drops the old attributes in 2027.11 and warns about them on every start. The owner runs the newest release, so supporting both sets would be code nobody here uses.
+- **Cost:** The latest `pytest-homeassistant-custom-component` (`0.13.375`) targets Home Assistant 2026.10. Until a release supports 2026.11 or later, three things bridge the gap: the uv override in `pyproject.toml`, the plugin order in its `addopts`, and the shim and `pytest_plugins` in `tests/conftest.py`. Installing `requirements.txt` therefore needs uv; pip rejects the conflicting pins. Remove all three once the library catches up.
+- **Also pinned:** `habluetooth`, at the version Home Assistant's `bluetooth` integration asks for. The test library patches its internals, and an unpinned install picks a newer release that breaks every test. Update it together with `homeassistant`.
+
+## D7: Decode the outdoor temperature as the raw value minus 55
+
+- **Date:** 2026-12-27
+- **Decision:** The `OutdoorTemp` mode option is read as degrees Celsius plus 55, for every unit. This replaces upstream's reading of it as Fahrenheit.
+- **Why:** Over two weeks at about −1 to 8 °C, the raw value minus 55 stayed within about 1 °C of a separate outdoor sensor, while the Fahrenheit reading was 9 to 14 °C too high. One raw step matches one degree Celsius. The two readings agree near 29 °C, which hides the error in summer.
+- **Limits:** The offset comes from readings of one heat pump, not from Samsung documentation. No unit is known to send Fahrenheit, so there is no option to choose.
+
+## D8: Decide the device ID once and store it
 
 - **Date:** 2027-01-01
 - **Decision:** The device ID is the unit's Wi-Fi MAC, or the host for a unit that answers without one. It is decided at the first good setup and stored in the config entry. An entry with a registered device but no stored ID keeps the registered one, the MAC before the host. When the read fails and no ID is known, setup retries. The user can delete any device of the entry that does not carry the stored ID.
 - **Why:** Choosing the ID again on every setup made one failed read register the unit a second time, with a full second set of entities, while the real ones became unavailable.
 - **Trade-off:** A new unit that never answers the read, or always answers it with an error other than `4.04`, cannot be added. Falling back to the host there would bring the duplicates back.
+
+## D9: Follow the parent repository with merge commits
+
+- **Date:** 2027-01-01
+- **Decision:** This fork takes changes from `thomas3650/ha-samsung-ac-local` by merging its `main` with a merge commit, never by squashing or cherry-picking. The fork keeps its own name and version numbers, which stay above the parent's. New requirement and decision numbers continue after the parent's; on a clash the fork's entry is renumbered.
+- **Why:** A merge commit records what was taken, so the next sync only shows what is new. A squash would bring the same conflicts back every time.

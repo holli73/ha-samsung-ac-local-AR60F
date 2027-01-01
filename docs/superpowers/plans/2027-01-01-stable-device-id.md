@@ -25,7 +25,7 @@ Review: yes
 
 Review: no
 
-- `decisions.md`: D4, the device ID is decided once and stored, and why.
+- `decisions.md`: D8, the device ID is decided once and stored, and why.
 - `domain-language.md`: a row for "Device ID", and the stored ID in "Config entry".
 - `architecture.md`: the config entry row in "Where data lives" gains the device ID (a MAC, which stays inside the user's Home Assistant).
 
