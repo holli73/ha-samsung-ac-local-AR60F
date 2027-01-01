@@ -94,6 +94,7 @@ def mock_device_info() -> DeviceInfo:
         one_ui_version=None,
         mac_wifi="AA:BB:CC:DD:EE:FF",
         mac_ble="AA:BB:CC:DD:EE:00",
+        wireless_info_answered=True,
         capabilities=["cooling", "heating", "windfree"],
     )
 

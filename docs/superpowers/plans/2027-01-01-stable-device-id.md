@@ -13,11 +13,12 @@ Review: yes
 
 Review: yes
 
-- `tests/test_init.py` (new): spec tests 1 to 4, through a real config entry setup with a mocked client.
+- `tests/test_init.py` (new): spec tests 1 to 4 and 6, through a real config entry setup with a mocked client.
 - `tests/conftest.py`: the `DeviceInfo` fixture sets the new flag.
 - `const.py`: `CONF_DEVICE_ID = "device_id"`.
 - `data.py`: `device_id: str` on `SamsungACData`.
 - `__init__.py`: the helper, the write to `entry.data` before the update listener is added (so it does not trigger a reload), and the disconnect before `ConfigEntryNotReady`.
+- `__init__.py`: `async_remove_config_entry_device`.
 - `climate.py`, `sensor.py`, `binary_sensor.py`, `switch.py`, `button.py`: use `data.device_id`.
 
 ## Task 3: Docs
@@ -33,4 +34,4 @@ Review: no
 1. `scripts/check` passes.
 2. `full-reviewer` reads the branch until it is ready.
 3. The PR `fix: keep one device ID per unit when the MAC read fails` is marked ready.
-4. After the release is installed: restart Home Assistant and confirm that no new device appears.
+4. After the release is installed: restart Home Assistant and confirm that no new device appears and that the leftover device can be deleted.

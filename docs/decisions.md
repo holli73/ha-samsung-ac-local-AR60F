@@ -22,3 +22,10 @@ Lasting technical decisions for this fork. Entries are not edited except to mark
 - **Decision:** Sensors, binary sensors, switches and buttons are added once the coordinator has a non-`None` value for their `ACStatus` field (buttons name the field that shows support, such as `freeze_wash_active`). A listener on the coordinator adds the rest when a value first arrives. An entity already in the entity registry is always created, because some fields may appear only while their feature runs. The climate entity is always created.
 - **Why:** Units differ in which resources and options they serve. On a heat pump that answers `4.04` or omits fields, a third of the entities stayed `unknown` for good. Waiting for the first value, instead of deciding once at setup, keeps an entity whose first read timed out.
 - **Not done:** The integration does not delete registry entries left by earlier versions, so those entities keep appearing until the user deletes them once; after that they come back only if the unit reports a value.
+
+## D4: Decide the device ID once and store it
+
+- **Date:** 2027-01-01
+- **Decision:** The device ID is the unit's Wi-Fi MAC, or the host for a unit that answers without one. It is decided at the first good setup and stored in the config entry. When the read fails and no ID is stored, setup retries. The user can delete any device of the entry that does not carry the stored ID.
+- **Why:** Choosing the ID again on every setup made one failed read register the unit a second time, with a full second set of entities, while the real ones became unavailable.
+- **Trade-off:** A unit that never answers the read, or always answers it with an error other than `4.04`, cannot be set up. Falling back to the host there would bring the duplicates back.

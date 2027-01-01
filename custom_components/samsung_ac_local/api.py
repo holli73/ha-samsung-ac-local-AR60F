@@ -142,6 +142,8 @@ class DeviceInfo:
     one_ui_version: str | None = None
     mac_wifi: str | None = None
     mac_ble: str | None = None
+    # False when the MAC is missing only because the read failed
+    wireless_info_answered: bool = False
     capabilities: list[str] = field(default_factory=list)
 
 
@@ -302,9 +304,14 @@ class SamsungACClient:
             if isinstance(caps, list):
                 info.capabilities = caps
 
-        data = self._get(Resource.WIRELESS_INFO)
+        code, data = self._get_with_code(Resource.WIRELESS_INFO)
+        info.wireless_info_answered = code is not None and (
+            code == "4.04" or code.startswith("2.")
+        )
         if data:
-            info.mac_wifi = data.get("macaddressWiFi")
+            mac_wifi = data.get("macaddressWiFi")
+            if isinstance(mac_wifi, str) and mac_wifi:
+                info.mac_wifi = mac_wifi
             info.mac_ble = data.get("macaddressBLE")
 
         return info
@@ -1049,19 +1056,28 @@ class SamsungACClient:
     # --- Convenience wrappers (private) ---
     def _get(self, resource: Resource) -> dict | None:
         """GET a resource, returning the parsed payload or None."""
+        _, data = self._get_with_code(resource)
+        return data
+
+    def _get_with_code(self, resource: Resource) -> tuple[str | None, dict | None]:
+        """
+        GET a resource, returning (response_code, payload).
+
+        The code is None when the unit did not answer.
+        """
         with self._lock:
             if resource in self._unsupported_resources:
-                return None
+                return "4.04", None
 
             cached = self._snapshot.get(resource.value)
             if cached is not None:
-                return cached
+                return "2.05", cached
 
             try:
                 code, data = self._request_locked(COAP_GET, resource.value)
             except (SamsungACConnectionError, SamsungACRequestError) as err:
                 LOGGER.warning("GET %s failed: %s", resource.value, err)
-                return None
+                return None, None
 
             if code == "4.04":
                 self._unsupported_resources.add(resource)
@@ -1069,19 +1085,19 @@ class SamsungACClient:
                     "GET %s returned 4.04; skipping future polls until reconnect",
                     resource.value,
                 )
-                return None
+                return code, None
 
         if code and code.startswith("2."):
             if isinstance(data, dict):
-                return data
+                return code, data
 
             LOGGER.debug(
                 "GET %s returned non-dict payload: %s", resource.value, type(data)
             )
-            return None
+            return code, None
 
         LOGGER.debug("GET %s returned %s", resource.value, code)
-        return None
+        return code, None
 
     def _post(self, resource: Resource, payload: dict) -> bool:
         """POST to a resource, returning True if the AC accepted the command."""

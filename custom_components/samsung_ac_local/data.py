@@ -29,3 +29,4 @@ class SamsungACData:
     client: SamsungACClient
     coordinator: SamsungACCoordinator
     device_info: DeviceInfo
+    device_id: str

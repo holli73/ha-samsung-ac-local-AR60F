@@ -32,7 +32,7 @@ The **device ID** is decided once per config entry and stored in `entry.data["de
 - No migration and no entry version bump. The first setup after the update finds no stored ID and follows the table.
 - IDs keep their present format, so entity IDs, names and history stay.
 - A unit that has never reported a MAC keeps its host-based ID.
-- Duplicates left by earlier versions are not deleted, in line with D3. The user deletes them once, and they do not come back.
+- Duplicates left by earlier versions are not deleted automatically, in line with D3. Home Assistant offers no delete for them today, because the integration does not say which devices may go. `async_remove_config_entry_device` allows it for every device of the entry except the one with the stored device ID, so the user deletes the leftover device, with its entities, in one step.
 
 ## Out of scope
 
@@ -48,3 +48,4 @@ Both are separate bugs with their own behaviour change.
 3. No stored ID, read fails: the entry is in `SETUP_RETRY`, nothing is registered, and the client is disconnected.
 4. No stored ID, unit answers without a MAC: the host is the device ID and is stored.
 5. Client: the flag is true for `2.05` and `4.04`, and false for a timeout and `5.00`.
+6. A leftover device can be removed; the unit's own device cannot, and none can while no device ID is stored.

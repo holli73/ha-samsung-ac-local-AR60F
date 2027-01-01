@@ -1248,6 +1248,48 @@ class TestGetWrapper:
         assert result is None
 
 
+FAKE_MAC = "AA:BB:CC:DD:EE:FF"
+
+
+class TestWirelessInfoAnswered:
+    """DeviceInfo tells a failed wireless info read from a unit without a MAC."""
+
+    @pytest.mark.parametrize(
+        ("reply", "answered", "mac"),
+        [
+            (("2.05", {"macaddressWiFi": FAKE_MAC}), True, FAKE_MAC),
+            (("2.05", {}), True, None),
+            (("2.05", None), True, None),
+            (("2.05", {"macaddressWiFi": 5}), True, None),
+            (("4.04", None), True, None),
+            (("5.00", None), False, None),
+            (SamsungACRequestError("timeout"), False, None),
+            (SamsungACConnectionError("lost"), False, None),
+        ],
+    )
+    def test_answered(
+        self,
+        reply: tuple[str, dict | None] | Exception,
+        answered: bool,  # noqa: FBT001
+        mac: str | None,
+    ) -> None:
+        """Only a reply that settles the question counts as an answer."""
+        client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+
+        def request(_method: int, path: str) -> tuple[str, dict | None]:
+            if path != Resource.WIRELESS_INFO.value:
+                return "4.04", None
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        with patch.object(client, "_request_locked", side_effect=request):
+            info = client.get_device_info()
+
+        assert info.wireless_info_answered is answered
+        assert info.mac_wifi == mac
+
+
 class TestCollection:
     """Tests for the device/0 collection read."""
 

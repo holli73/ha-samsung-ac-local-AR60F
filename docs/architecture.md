@@ -25,5 +25,5 @@
 
 | Store | Owner | Personal data |
 |---|---|---|
-| Home Assistant config entry (`host`, optional `port`, `poll_interval`) | Home Assistant | Local LAN IP address (stays inside the user's HA instance, never committed) |
+| Home Assistant config entry (`host`, optional `port`, `poll_interval`, `device_id`) | Home Assistant | Local LAN IP address and the unit's Wi-Fi MAC (stay inside the user's HA instance, never committed) |
 | Bundled Samsung cloud client certificate (`cert.py`) | Integration | None (public Samsung OCF global cloud UUID certificate) |

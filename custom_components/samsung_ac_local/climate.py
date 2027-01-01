@@ -117,7 +117,7 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
         """
         super().__init__(coordinator)
         self._client = data.client
-        device_id = data.device_info.mac_wifi or data.client.host
+        device_id = data.device_id
         self._attr_unique_id = f"{device_id}_climate"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, device_id)},

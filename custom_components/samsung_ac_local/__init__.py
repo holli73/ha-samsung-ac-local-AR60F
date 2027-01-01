@@ -13,13 +13,16 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from .api import SamsungACClient, SamsungACConnectionError
 from .cert import CERT_PEM, KEY_PEM
 from .config_flow import CONF_HOST, CONF_POLL_INTERVAL, CONF_PORT
-from .const import LOGGER
+from .const import CONF_DEVICE_ID, DOMAIN, LOGGER
 from .coordinator import DEFAULT_POLL_INTERVAL, SamsungACCoordinator
 from .data import SamsungACConfigEntry, SamsungACData
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.device_registry import DeviceEntry
+
+    from .api import DeviceInfo
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -52,6 +55,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungACConfigEntry) ->
         raise ConfigEntryNotReady(msg) from err
 
     device_info = await hass.async_add_executor_job(client.get_device_info)
+    device_id = _resolve_device_id(entry, device_info)
+    if device_id is None:
+        await hass.async_add_executor_job(client.disconnect)
+        msg = f"Samsung AC at {host} did not answer the read of its MAC address"
+        raise ConfigEntryNotReady(msg)
+    if CONF_DEVICE_ID not in entry.data:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_DEVICE_ID: device_id}
+        )
+
     poll_interval = entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
     coordinator = SamsungACCoordinator(hass, client, poll_interval)
     await coordinator.async_config_entry_first_refresh()
@@ -60,12 +73,39 @@ async def async_setup_entry(hass: HomeAssistant, entry: SamsungACConfigEntry) ->
         client=client,
         coordinator=coordinator,
         device_info=device_info,
+        device_id=device_id,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     return True
+
+
+def _resolve_device_id(
+    entry: SamsungACConfigEntry, device_info: DeviceInfo
+) -> str | None:
+    """
+    Return the unit's device ID, or None when it cannot be decided yet.
+
+    The ID is decided once and then read from the entry: choosing it again
+    after a failed MAC read would register the unit a second time.
+    """
+    if stored := entry.data.get(CONF_DEVICE_ID):
+        return stored
+    if device_info.mac_wifi:
+        return device_info.mac_wifi
+    if device_info.wireless_info_answered:
+        return entry.data[CONF_HOST]
+    return None
+
+
+async def async_remove_config_entry_device(
+    _hass: HomeAssistant, entry: SamsungACConfigEntry, device: DeviceEntry
+) -> bool:
+    """Let the user delete a leftover duplicate, but not the unit itself."""
+    device_id = entry.data.get(CONF_DEVICE_ID)
+    return device_id is not None and (DOMAIN, device_id) not in device.identifiers
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SamsungACConfigEntry) -> bool:

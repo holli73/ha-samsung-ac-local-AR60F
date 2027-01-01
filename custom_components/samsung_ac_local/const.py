@@ -12,6 +12,9 @@ LOGGER: Logger = getLogger(__package__)
 
 DOMAIN = "samsung_ac_local"
 
+# Config entry key of the device ID decided at the first good setup
+CONF_DEVICE_ID = "device_id"
+
 # Network
 DTLS_PORT = 49154
 DISCOVERY_DEFAULT_PORT = 49154
