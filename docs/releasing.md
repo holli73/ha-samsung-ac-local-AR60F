@@ -14,6 +14,6 @@
 
 ## Cutting a release
 
-1. Merge conventional-titled PRs (`feat:`, `fix:`, etc.) to `main` via squash merge.
+1. Merge conventional-titled PRs (`feat:`, `fix:`, etc.) to `main` via squash merge. A sync with the parent repository is the exception: merge it with a merge commit ([D9](decisions.md)).
 2. `release-please` opens or updates a release PR that bumps `custom_components/samsung_ac_local/manifest.json` and `CHANGELOG.md`.
 3. Close and reopen the release PR if needed so CI runs on it, then merge it to cut the tag and GitHub Release for HACS.

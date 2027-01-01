@@ -1181,7 +1181,7 @@ class SamsungACClient:
                 data = self._receive_datagram(token, msg)
                 while self._block_number(data) < requested:
                     # A retransmitted request can be answered twice
-                    data = self._receive_datagram(token)
+                    data = self._receive_datagram(token, msg)
                 self._consecutive_timeouts = 0
                 self._response_count += 1
                 code = f"{(data[1] >> 5) & 7}.{data[1] & 0x1F:02d}"
