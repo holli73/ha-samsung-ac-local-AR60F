@@ -38,10 +38,11 @@ from .const import (
     FAN_INDEX_TO_MODE,
     FAN_MODE_TO_INDEX,
     INSTANTANEOUS_POWER_SCALE,
-    STANDBY_RAW_POWER_MAX,
     LOGGER,
     OCF_DISCOVERY_PATH,
+    OUTDOOR_TEMP_OFFSET,
     SAMSUNG_PREFIX,
+    STANDBY_RAW_POWER_MAX,
     AirPurifyMode,
     AutoCleanAction,
     AutoCleanSetting,
@@ -104,7 +105,6 @@ class ACStatus:
     outdoor_connected: bool | None = None
     duration_on_minutes: int | None = None
     sleep_timer_minutes: int | None = None
-    ai_temperature: float | None = None
     operation_count: int | None = None
     temperature_min: float | None = None
     temperature_max: float | None = None
@@ -127,6 +127,82 @@ class ACStatus:
     cloud_connected: bool | None = None
 
 
+_RESOURCE_FIELDS: dict[Resource, tuple[str, ...]] = {
+    Resource.POWER: ("power", "operation_count"),
+    Resource.MODE: (
+        "hvac_mode",
+        "beep",
+        "supported_modes",
+        "outdoor_temperature",
+        "outdoor_connected",
+        "duration_on_minutes",
+        "sleep_timer_minutes",
+        "freeze_wash_active",
+        "freeze_wash_progress",
+    ),
+    Resource.TEMPERATURE_CURRENT: (
+        "current_temperature",
+        "temperature_min",
+        "temperature_max",
+    ),
+    Resource.TEMPERATURES: (
+        "current_temperature",
+        "target_temperature",
+        "temperature_min",
+        "temperature_max",
+        "temperature_step",
+    ),
+    Resource.TEMPERATURE_DESIRED: ("target_temperature",),
+    Resource.WIND_STRENGTH: ("fan_mode",),
+    Resource.WIND_DIRECTION: ("swing_mode", "supported_swing"),
+    Resource.HUMIDITY: ("humidity",),
+    Resource.CONVENIENT: ("convenient_mode", "supported_convenient"),
+    Resource.LIGHT: ("light",),
+    Resource.AIR_PURIFY: ("air_purify",),
+    Resource.AUTO_CLEAN: (
+        "auto_clean_setting",
+        "auto_clean_active",
+        "auto_clean_progress",
+    ),
+    Resource.FILTER: (
+        "filter_usage_hours",
+        "filter_capacity_hours",
+        "filter_status",
+    ),
+    Resource.ENERGY: ("energy_wh", "power_w"),
+    Resource.RM_WIFI: ("rssi",),
+    Resource.ALARMS: ("alarms",),
+    Resource.AI_SLEEP: ("ai_sleep_active", "ai_sleep_elapsed_minutes"),
+    Resource.MUTE_ONCE: ("mute_once",),
+    Resource.REMOTE_DATA_CONTROL: ("cloud_connected",),
+}
+
+
+def _restore_failed_fields(
+    status: ACStatus,
+    previous: ACStatus,
+    failed_resources: set[Resource],
+) -> None:
+    """Restore fields from previous status for resources whose GET timed out."""
+    missing_target = status.target_temperature is None
+    for resource in failed_resources:
+        for field_name in _RESOURCE_FIELDS.get(resource, ()):
+            if field_name in ("target_temperature", "temperature_step"):
+                if not missing_target:
+                    continue
+            elif (
+                field_name
+                in ("current_temperature", "temperature_min", "temperature_max")
+                and getattr(status, field_name) is not None
+            ):
+                continue
+
+            value = getattr(previous, field_name)
+            if isinstance(value, list):
+                value = list(value)
+            setattr(status, field_name, value)
+
+
 @dataclass
 class DeviceInfo:
     """
@@ -142,6 +218,8 @@ class DeviceInfo:
     one_ui_version: str | None = None
     mac_wifi: str | None = None
     mac_ble: str | None = None
+    # False when the MAC is missing only because the read failed
+    wireless_info_answered: bool = False
     capabilities: list[str] = field(default_factory=list)
 
 
@@ -158,10 +236,12 @@ class SamsungACClient:
 
     # DTLS handshake timeout (AC takes ~4-5s)
     _timeout: float = 10.0
-    # Per-response wait time for CoAP replies (~50-100ms typical)
-    _recv_timeout: float = 3.0
-    # Receive attempts per request before declaring failure
-    _max_retries: int = 2
+    # Per-attempt wait time for CoAP replies (~50-100ms typical)
+    _recv_timeout: float = 2.0
+    # Receive attempts per request before declaring failure (total ceiling 6s)
+    _max_retries: int = 3
+    # Consecutive request timeouts before tearing down and reconnecting DTLS
+    _timeout_reconnect_threshold: int = 2
 
     def __init__(
         self,
@@ -194,6 +274,9 @@ class SamsungACClient:
         self._unsupported_resources: set[Resource] = set()
         # Resource reps from one device/0 collection read, used during get_status
         self._snapshot: dict[str, dict] = {}
+        self._failed_resources: set[Resource] = set()
+        self._consecutive_timeouts: int = 0
+        self._response_count: int = 0
 
     @property
     def host(self) -> str:
@@ -221,12 +304,17 @@ class SamsungACClient:
         with self._lock:
             self._disconnect_locked()
 
-    def get_status(self) -> ACStatus:
+    def get_status(self, previous: ACStatus | None = None) -> ACStatus:
         """
         Fetch the complete AC state.
 
         Queries all relevant CoAP resources and returns a populated ACStatus.
-        Individual fields will be None if the corresponding request failed.
+        When ``previous`` is provided and at least one resource responds,
+        fields belonging to resources whose GET timed out are restored from
+        ``previous``; fields from succeeded resources are never overwritten.
+
+        Args:
+            previous: Optional previous ACStatus for partial-poll fallback.
 
         Returns:
             ACStatus dataclass with current AC state.
@@ -234,12 +322,31 @@ class SamsungACClient:
         """
         status = ACStatus()
         with self._lock:
+            responses_before = self._response_count
+            self._failed_resources.clear()
             self._snapshot = self._fetch_collection_locked()
         try:
             self._poll_all(status)
         finally:
             with self._lock:
                 self._snapshot = {}
+
+        with self._lock:
+            got_response = self._response_count > responses_before
+
+        if not got_response:
+            self.disconnect()
+            msg = f"No responses received from AC at {self._host} during status poll"
+            raise SamsungACRequestError(msg)
+
+        if status.power is None:
+            self._poll_power(status)
+
+        if previous is not None:
+            with self._lock:
+                failed_resources = set(self._failed_resources)
+            if failed_resources:
+                _restore_failed_fields(status, previous, failed_resources)
 
         return status
 
@@ -302,9 +409,12 @@ class SamsungACClient:
             if isinstance(caps, list):
                 info.capabilities = caps
 
-        data = self._get(Resource.WIRELESS_INFO)
+        code, data = self._get_with_code(Resource.WIRELESS_INFO)
+        info.wireless_info_answered = code == "4.04" or data is not None
         if data:
-            info.mac_wifi = data.get("macaddressWiFi")
+            mac_wifi = data.get("macaddressWiFi")
+            if isinstance(mac_wifi, str) and mac_wifi:
+                info.mac_wifi = mac_wifi
             info.mac_ble = data.get("macaddressBLE")
 
         return info
@@ -345,7 +455,11 @@ class SamsungACClient:
             return True
 
         if code == "4.00":
-            data = self._get(Resource.MODE)
+            try:
+                data = self._get(Resource.MODE)
+            except SamsungACConnectionError as err:
+                LOGGER.error("GET %s failed: %s", Resource.MODE.value, err)
+                return False
             if data and _parse_hvac_mode(data) == mode:
                 LOGGER.debug(
                     "POST %s returned 4.00, but AC is already in mode %s",
@@ -716,6 +830,8 @@ class SamsungACClient:
 
     def _disconnect_locked(self) -> None:
         """Close the DTLS connection and release the socket."""
+        self._consecutive_timeouts = 0
+
         if self._conn is not None:
             with contextlib.suppress(SSL.Error, OSError):
                 self._conn.shutdown()
@@ -895,7 +1011,7 @@ class SamsungACClient:
         """
         Send a CoAP request and wait for the response.
 
-        Reconnects once on failure before raising.
+        Reconnects once on transport failure or consecutive timeouts before raising.
         """
         for attempt in range(2):
             try:
@@ -904,8 +1020,21 @@ class SamsungACClient:
                 self._drain_locked()
                 msg = self._build_message(method, path, payload)
                 self._active_conn.send(msg)
-                return self._receive_response()
+                code, data = self._receive_response(msg)
             except SamsungACRequestError:
+                self._consecutive_timeouts += 1
+                if (
+                    attempt == 0
+                    and self._consecutive_timeouts >= self._timeout_reconnect_threshold
+                ):
+                    LOGGER.debug(
+                        "%d consecutive timeouts on %s; reconnecting to %s",
+                        self._consecutive_timeouts,
+                        path,
+                        self._host,
+                    )
+                    self._disconnect_locked()
+                    continue
                 raise
             except SamsungACConnectionError:
                 raise
@@ -917,6 +1046,10 @@ class SamsungACClient:
 
                 msg_str = f"Request to {path} failed after reconnect: {err}"
                 raise SamsungACRequestError(msg_str) from err
+            else:
+                self._consecutive_timeouts = 0
+                self._response_count += 1
+                return code, data
 
         # Unreachable but satisfies type checkers
         return None, None
@@ -944,61 +1077,90 @@ class SamsungACClient:
             self._ack_if_confirmable(data)
             LOGGER.debug("Drained stale datagram: %s", data[:8].hex())
 
-    def _receive_response(self) -> tuple[str, Any]:
+    def _receive_response(self, retry_msg: bytes | None = None) -> tuple[str, Any]:
         """
         Wait for the CoAP response matching the last request token.
 
-        Uses a monotonic deadline instead of counting datagrams, so empty
-        ACKs and stale replies do not consume retry attempts.
+        Retransmits the same CON message on per-attempt timeout until an empty
+        ACK matching the request MID arrives or the overall deadline expires.
+        Uses a monotonic deadline so empty ACKs and stale replies do not
+        consume retry attempts.
         """
         return self._parse_response(
-            self._receive_datagram(bytes([self._mid & 0xFF]))
+            self._receive_datagram(bytes([self._mid & 0xFF]), retry_msg)
         )
 
-    def _receive_datagram(self, expected_token: bytes) -> bytes:
+    def _receive_datagram(
+        self, expected_token: bytes, retry_msg: bytes | None = None
+    ) -> bytes:
         """Wait for the raw CoAP reply carrying ``expected_token``."""
-        deadline = time.monotonic() + self._recv_timeout * self._max_retries
+        expected_mid = struct.pack("!H", self._mid)
+        total_timeout = self._recv_timeout * self._max_retries
+        now = time.monotonic()
+        overall_deadline = now + total_timeout
+        acked = False
 
-        while (remaining := deadline - time.monotonic()) > 0:
-            ready, _, _ = select.select([self._active_sock], [], [], remaining)
-            if not ready:
+        for attempt in range(self._max_retries):
+            if attempt > 0:
+                now = time.monotonic()
+                if now >= overall_deadline:
+                    break
+                if retry_msg is not None and not acked:
+                    LOGGER.debug(
+                        "Retransmitting CoAP request (attempt %d/%d, mid=%d)",
+                        attempt + 1,
+                        self._max_retries,
+                        self._mid,
+                    )
+                    self._active_conn.send(retry_msg)
+
+            attempt_deadline = min(now + self._recv_timeout, overall_deadline)
+            while (remaining := attempt_deadline - (now := time.monotonic())) > 0:
+                ready, _, _ = select.select([self._active_sock], [], [], remaining)
+                if not ready:
+                    break
+
+                try:
+                    data = self._active_conn.recv(4096)
+                except SSL.WantReadError:
+                    continue
+
+                self._ack_if_confirmable(data)
+                if len(data) < 4:  # noqa: PLR2004
+                    continue
+
+                tkl = data[0] & 0x0F
+                # Empty ACK (code 0.00): the real reply follows separately
+                if data[1] == 0:
+                    if data[2:4] == expected_mid:
+                        acked = True
+                    continue
+
+                if len(data) < 4 + tkl or data[4 : 4 + tkl] != expected_token:
+                    LOGGER.debug(
+                        "Discarding mismatched response (expected token %s, got %s)",
+                        expected_token.hex(),
+                        data[4 : 4 + tkl].hex() or "none",
+                    )
+                    continue
+
+                return data
+
+            if now >= overall_deadline:
                 break
 
-            try:
-                data = self._active_conn.recv(4096)
-            except SSL.WantReadError:
-                continue
-
-            self._ack_if_confirmable(data)
-            if len(data) < 4:  # noqa: PLR2004
-                continue
-
-            tkl = data[0] & 0x0F
-            # Empty ACK (code 0.00): the real reply follows separately
-            if data[1] == 0:
-                continue
-
-            if len(data) < 4 + tkl or data[4 : 4 + tkl] != expected_token:
-                LOGGER.debug(
-                    "Discarding mismatched response (expected token %s, got %s)",
-                    expected_token.hex(),
-                    data[4 : 4 + tkl].hex() or "none",
-                )
-                continue
-
-            return data
-
-        msg = f"No response within {self._recv_timeout * self._max_retries:.0f}s"
+        msg = f"No response within {total_timeout:.0f}s"
         raise SamsungACRequestError(msg)
 
-    def _fetch_collection_locked(self) -> dict[str, dict]:
+    def _fetch_collection_locked(self) -> dict[str, dict]:  # noqa: PLR0911
         """
         Read every resource rep at once from the device/0 collection.
 
         The reply is larger than one datagram, so it follows Block2
         (RFC 7959) with the first request's token on every block. Returns
         an empty dict when the unit has no collection or the read fails;
-        callers then fall back to one GET per resource.
+        callers then fall back to one GET per resource. Raises
+        SamsungACConnectionError when the unit cannot be reached at all.
         """
         if Resource.DEVICE in self._unsupported_resources:
             return {}
@@ -1015,7 +1177,13 @@ class SamsungACClient:
                 )
                 token = msg[4:5]
                 self._active_conn.send(msg)
-                data = self._receive_datagram(token)
+                requested = block2[0] if block2 is not None else 0
+                data = self._receive_datagram(token, msg)
+                while self._block_number(data) < requested:
+                    # A retransmitted request can be answered twice
+                    data = self._receive_datagram(token, msg)
+                self._consecutive_timeouts = 0
+                self._response_count += 1
                 code = f"{(data[1] >> 5) & 7}.{data[1] & 0x1F:02d}"
                 if code == "4.04":
                     self._unsupported_resources.add(Resource.DEVICE)
@@ -1028,7 +1196,6 @@ class SamsungACClient:
                 if payload_start is not None:
                     body += data[payload_start:]
                 value = int.from_bytes(options.get(COAP_OPTION_BLOCK2, b""))
-                requested = block2[0] if block2 is not None else 0
                 if COAP_OPTION_BLOCK2 in options and value >> 4 != requested:
                     return {}
                 if COAP_OPTION_BLOCK2 not in options or not value & 0x08:
@@ -1036,6 +1203,13 @@ class SamsungACClient:
                 block2 = ((value >> 4) + 1, value & 0x07)
             else:
                 return {}
+        except SamsungACConnectionError:
+            raise
+        except SamsungACRequestError as err:
+            # The per-resource GETs reconnect if the silence continues
+            self._consecutive_timeouts += 1
+            LOGGER.debug("Collection read timed out, polling per resource: %s", err)
+            return {}
         except Exception as err:  # noqa: BLE001
             LOGGER.debug("Collection read failed, polling per resource: %s", err)
             self._disconnect_locked()
@@ -1046,22 +1220,43 @@ class SamsungACClient:
             payload = cbor2.loads(body)
         return _collection_reps(payload)
 
+    def _block_number(self, data: bytes) -> int:
+        """Return the Block2 number of a reply; a reply without one is the last."""
+        options, _ = self._parse_options(data)
+        if COAP_OPTION_BLOCK2 not in options:
+            return DISCOVERY_MAX_BLOCKS
+        return int.from_bytes(options[COAP_OPTION_BLOCK2]) >> 4
+
     # --- Convenience wrappers (private) ---
     def _get(self, resource: Resource) -> dict | None:
         """GET a resource, returning the parsed payload or None."""
+        _, data = self._get_with_code(resource)
+        return data
+
+    def _get_with_code(  # noqa: PLR0911
+        self, resource: Resource
+    ) -> tuple[str | None, dict | None]:
+        """
+        GET a resource, returning (response_code, payload).
+
+        The code is None when the unit did not answer.
+        """
         with self._lock:
             if resource in self._unsupported_resources:
-                return None
+                return "4.04", None
 
             cached = self._snapshot.get(resource.value)
             if cached is not None:
-                return cached
+                return "2.05", cached
 
             try:
                 code, data = self._request_locked(COAP_GET, resource.value)
-            except (SamsungACConnectionError, SamsungACRequestError) as err:
-                LOGGER.warning("GET %s failed: %s", resource.value, err)
-                return None
+            except SamsungACRequestError as err:
+                self._failed_resources.add(resource)
+                LOGGER.debug("GET %s failed: %s", resource.value, err)
+                return None, None
+
+            self._failed_resources.discard(resource)
 
             if code == "4.04":
                 self._unsupported_resources.add(resource)
@@ -1069,19 +1264,19 @@ class SamsungACClient:
                     "GET %s returned 4.04; skipping future polls until reconnect",
                     resource.value,
                 )
-                return None
+                return code, None
 
         if code and code.startswith("2."):
             if isinstance(data, dict):
-                return data
+                return code, data
 
             LOGGER.debug(
                 "GET %s returned non-dict payload: %s", resource.value, type(data)
             )
-            return None
+            return code, None
 
         LOGGER.debug("GET %s returned %s", resource.value, code)
-        return None
+        return code, None
 
     def _post(self, resource: Resource, payload: dict) -> bool:
         """POST to a resource, returning True if the AC accepted the command."""
@@ -1383,20 +1578,15 @@ def _parse_mode_options(status: ACStatus, options: list) -> None:
             continue
 
         if key == "OutdoorTemp":
-            # Samsung reports outdoor temp in Fahrenheit in the options array
             raw = _to_float(value)
             if raw is not None:
-                status.outdoor_temperature = round((raw - 32) * 5 / 9, 1)
+                status.outdoor_temperature = raw - OUTDOOR_TEMP_OFFSET
         elif key == "OutdoorConnection":
             status.outdoor_connected = value == "Connected"
         elif key == "DurationOn":
             status.duration_on_minutes = _to_int(value)
         elif key == "Sleep":
             status.sleep_timer_minutes = _to_int(value)
-        elif key == "AiTemp":
-            raw = _to_float(value)
-            if raw is not None:
-                status.ai_temperature = raw / 10.0
         elif key == "SmartCoolClean":
             status.freeze_wash_active = value == FreezeWashAction.START
         elif key == "ProgressSmartClean":

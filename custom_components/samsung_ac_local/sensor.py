@@ -115,13 +115,6 @@ SENSORS: tuple[SensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfTime.MINUTES,
     ),
     SensorEntityDescription(
-        key="ai_temperature",
-        translation_key="ai_temperature",
-        device_class=SensorDeviceClass.TEMPERATURE,
-        state_class=SensorStateClass.MEASUREMENT,
-        native_unit_of_measurement=UnitOfTemperature.CELSIUS,
-    ),
-    SensorEntityDescription(
         key="operation_count",
         translation_key="operation_count",
         state_class=SensorStateClass.TOTAL_INCREASING,
@@ -145,7 +138,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up Samsung AC sensor entities."""
     data: SamsungACData = entry.runtime_data
-    device_id = data.device_info.mac_wifi or data.client.host
+    device_id = data.device_id
     add_supported_entities(
         entry,
         async_add_entities,

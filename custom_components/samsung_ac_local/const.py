@@ -12,6 +12,9 @@ LOGGER: Logger = getLogger(__package__)
 
 DOMAIN = "samsung_ac_local"
 
+# Config entry key of the device ID decided at the first good setup
+CONF_DEVICE_ID = "device_id"
+
 # Network
 DTLS_PORT = 49154
 DISCOVERY_DEFAULT_PORT = 49154
@@ -35,6 +38,9 @@ SAMSUNG_CLOUD_UUID = "ab0b0ac4-aae9-4958-a04d-8ec36fe1b2f9"
 
 # Samsung CoAP attribute prefix
 SAMSUNG_PREFIX = "x.com.samsung.da."
+
+# The OutdoorTemp mode option is degrees Celsius plus this offset (decision D7)
+OUTDOOR_TEMP_OFFSET = 55
 
 # CoAP method codes (RFC 7252)
 COAP_GET = 1
