@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -17,14 +18,15 @@ MAC = "AA:BB:CC:DD:EE:FF"
 
 
 async def _setup(
-    hass: HomeAssistant, client: MagicMock, device_id: str | None = None
+    hass: HomeAssistant, client: MagicMock, registered: tuple[str, ...] = ()
 ) -> MockConfigEntry:
-    """Set up an entry, optionally with a device ID stored by an earlier setup."""
-    data = {"host": HOST}
-    if device_id is not None:
-        data[CONF_DEVICE_ID] = device_id
-    entry = MockConfigEntry(domain=DOMAIN, data=data, version=2)
+    """Set up an entry, optionally with devices an earlier version registered."""
+    entry = MockConfigEntry(domain=DOMAIN, data={"host": HOST}, version=2)
     entry.add_to_hass(hass)
+    for device_id in registered:
+        dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id, identifiers={(DOMAIN, device_id)}
+        )
     with patch("custom_components.samsung_ac_local.SamsungACClient") as mock_cls:
         mock_cls.return_value = client
         await hass.config_entries.async_setup(entry.entry_id)
@@ -99,6 +101,32 @@ async def test_unit_without_mac_uses_host(
     assert entry.state is ConfigEntryState.LOADED
     assert entry.data[CONF_DEVICE_ID] == HOST
     assert _identifiers(hass, entry) == [{(DOMAIN, HOST)}]
+
+
+@pytest.mark.parametrize(
+    ("registered", "info", "expected"),
+    [
+        ((HOST, MAC), DeviceInfo(), MAC),
+        ((HOST, MAC), DeviceInfo(wireless_info_answered=True), MAC),
+        ((HOST,), DeviceInfo(), HOST),
+        ((HOST,), DeviceInfo(mac_wifi=MAC, wireless_info_answered=True), HOST),
+    ],
+)
+async def test_existing_install_keeps_registered_id(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+    registered: tuple[str, ...],
+    info: DeviceInfo,
+    expected: str,
+) -> None:
+    """The first setup after the update reuses the ID already registered."""
+    mock_client.get_device_info.return_value = info
+    entry = await _setup(hass, mock_client, registered)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.data[CONF_DEVICE_ID] == expected
+    assert len(_identifiers(hass, entry)) == len(registered)
+    assert all(uid.startswith(f"{expected}_") for uid in _unique_ids(hass, entry))
 
 
 async def test_only_leftover_device_can_be_removed(

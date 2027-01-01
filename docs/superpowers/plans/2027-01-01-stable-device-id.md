@@ -13,7 +13,7 @@ Review: yes
 
 Review: yes
 
-- `tests/test_init.py` (new): spec tests 1 to 4 and 6, through a real config entry setup with a mocked client.
+- `tests/test_init.py` (new): spec tests 1 to 4, 6 and 7, through a real config entry setup with a mocked client.
 - `tests/conftest.py`: the `DeviceInfo` fixture sets the new flag.
 - `const.py`: `CONF_DEVICE_ID = "device_id"`.
 - `data.py`: `device_id: str` on `SamsungACData`.

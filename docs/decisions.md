@@ -26,6 +26,6 @@ Lasting technical decisions for this fork. Entries are not edited except to mark
 ## D4: Decide the device ID once and store it
 
 - **Date:** 2027-01-01
-- **Decision:** The device ID is the unit's Wi-Fi MAC, or the host for a unit that answers without one. It is decided at the first good setup and stored in the config entry. When the read fails and no ID is stored, setup retries. The user can delete any device of the entry that does not carry the stored ID.
+- **Decision:** The device ID is the unit's Wi-Fi MAC, or the host for a unit that answers without one. It is decided at the first good setup and stored in the config entry. An entry with a registered device but no stored ID keeps the registered one, the MAC before the host. When the read fails and no ID is known, setup retries. The user can delete any device of the entry that does not carry the stored ID.
 - **Why:** Choosing the ID again on every setup made one failed read register the unit a second time, with a full second set of entities, while the real ones became unavailable.
-- **Trade-off:** A unit that never answers the read, or always answers it with an error other than `4.04`, cannot be set up. Falling back to the host there would bring the duplicates back.
+- **Trade-off:** A new unit that never answers the read, or always answers it with an error other than `4.04`, cannot be added. Falling back to the host there would bring the duplicates back.

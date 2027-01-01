@@ -1259,7 +1259,7 @@ class TestWirelessInfoAnswered:
         [
             (("2.05", {"macaddressWiFi": FAKE_MAC}), True, FAKE_MAC),
             (("2.05", {}), True, None),
-            (("2.05", None), True, None),
+            (("2.05", None), False, None),
             (("2.05", {"macaddressWiFi": 5}), True, None),
             (("4.04", None), True, None),
             (("5.00", None), False, None),

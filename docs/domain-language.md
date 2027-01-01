@@ -14,6 +14,6 @@
 | Term | Meaning |
 |---|---|
 | Config entry | Home Assistant entry holding `host`, optional `port`, and `options` (`poll_interval`, optional `port`), plus the stored device ID |
-| Device ID | The lasting identity of one unit: its Wi-Fi MAC, or the host when the unit has no MAC to report. Entity unique IDs start with it |
+| Device ID | The lasting identity of one unit: its Wi-Fi MAC, or the host when it had no MAC to report when it was first registered. Entity unique IDs start with it |
 | Leftover device | A device of the config entry that does not carry the stored device ID, such as a duplicate made by an earlier version |
 | Auto-discovery | Leaving `port` unset so the client discovers the DTLS port via `/oic/res` on connect/reconnect |

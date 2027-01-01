@@ -19,9 +19,10 @@ The **device ID** is decided once per config entry and stored in `entry.data["de
 | Situation | Device ID | Stored |
 |---|---|---|
 | The entry has a stored device ID | The stored one | Already |
+| The entry already has a registered device | That device's ID; with several, the MAC rather than the host | Yes |
 | The unit reports its Wi-Fi MAC | The MAC | Yes |
 | The unit answered and has no MAC (`4.04`, or a reply without the field) | The host | Yes |
-| The read failed (no answer, or any other error code) | None: setup raises `ConfigEntryNotReady` and Home Assistant retries | No |
+| The read failed (no answer, no usable payload, or any other error code) | None: setup raises `ConfigEntryNotReady` and Home Assistant retries | No |
 
 - `DeviceInfo` gets a flag that says whether the unit answered the wireless info read. `api.py` sets it, so CoAP codes stay inside the client.
 - One helper picks the device ID in `async_setup_entry`. `SamsungACData` carries it, and all five platforms use it in place of their own `mac_wifi or host`.
@@ -29,9 +30,9 @@ The **device ID** is decided once per config entry and stored in `entry.data["de
 
 ## Existing installs
 
-- No migration and no entry version bump. The first setup after the update finds no stored ID and follows the table.
+- No migration and no entry version bump. The first setup after the update finds no stored ID and takes the one already registered, whatever this read returns.
 - IDs keep their present format, so entity IDs, names and history stay.
-- A unit that has never reported a MAC keeps its host-based ID.
+- A unit registered only under its host keeps the host-based ID, also when it reports a MAC later.
 - Duplicates left by earlier versions are not deleted automatically, in line with D3. Home Assistant offers no delete for them today, because the integration does not say which devices may go. `async_remove_config_entry_device` allows it for every device of the entry except the one with the stored device ID, so the user deletes the leftover device, with its entities, in one step.
 
 ## Out of scope
@@ -49,3 +50,4 @@ Both are separate bugs with their own behaviour change.
 4. No stored ID, unit answers without a MAC: the host is the device ID and is stored.
 5. Client: the flag is true for `2.05` and `4.04`, and false for a timeout and `5.00`.
 6. A leftover device can be removed; the unit's own device cannot, and none can while no device ID is stored.
+7. Existing installs without a stored ID: MAC and host devices registered gives the MAC, and only a host device gives the host, whatever the read returns.

@@ -305,9 +305,7 @@ class SamsungACClient:
                 info.capabilities = caps
 
         code, data = self._get_with_code(Resource.WIRELESS_INFO)
-        info.wireless_info_answered = code is not None and (
-            code == "4.04" or code.startswith("2.")
-        )
+        info.wireless_info_answered = code == "4.04" or data is not None
         if data:
             mac_wifi = data.get("macaddressWiFi")
             if isinstance(mac_wifi, str) and mac_wifi:
